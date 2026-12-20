@@ -662,10 +662,11 @@ def _unverified_files(
     return altered, unhashed
 
 
-def wire_bundle_mcp_recorded(bundle_info, targets, project_root, global_, logger, deps):
-    """Wire the bundle's MCP servers, their writes recorded like any install's (#4801);
-    a partial native conflict is returned, for the caller to raise once it recorded
-    the bundle's files."""
+def wire_bundle_mcp(bundle_info, targets, project_root, global_, logger, deps):
+    """Wire the bundle's MCP servers, their writes recorded like any install's (#4801).
+
+    A partial native conflict commits what it wrote, so it is returned, for the caller
+    to raise once the bundle's files are recorded too: never left unrecorded (#7290)."""
     from .errors import MCPNativeConflictError
     from .local_bundle_handler import _bundle_owner_key, _wire_legacy_bundle_mcp_servers
     from .mcp.write_receipts import journal_mcp_writes

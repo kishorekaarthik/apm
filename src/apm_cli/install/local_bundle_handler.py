@@ -31,11 +31,7 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
-from .bundle_admission import (
-    list_bundle_dry_run,
-    refuse_unadmitted_bundle_mcp,
-    wire_bundle_mcp_recorded,
-)
+from .bundle_admission import list_bundle_dry_run, refuse_unadmitted_bundle_mcp, wire_bundle_mcp
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills
@@ -301,13 +297,9 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
-        refuse_unadmitted_bundle_mcp(  # the MCP stage's own admission, first (#7290)
-            bundle_mcp_deps if bundle_info.source_dir is not None else (),
-            [t.name for t in targets],
-            project_root,
-            user_scope=global_,
-            logger=logger,
-            dry_run=dry_run,
+        mcp_runs = (bundle_mcp_deps if bundle_info.source_dir else (), [t.name for t in targets])
+        refuse_unadmitted_bundle_mcp(
+            *mcp_runs, project_root, user_scope=global_, logger=logger, dry_run=dry_run
         )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
@@ -360,12 +352,8 @@ def install_local_bundle(  # noqa: PLR0913
             )
             return
 
-        # A partial MCP conflict commits what it wrote: it fails only once the bundle's
-        # files are recorded too, never leaving them unrecorded (#7290 review).
-        mcp_conflict = (
-            wire_bundle_mcp_recorded(
-                bundle_info, targets, project_root, global_, logger, bundle_mcp_deps
-            )
+        mcp_conflict = (  # raised once the bundle's files are recorded (#7290)
+            wire_bundle_mcp(bundle_info, targets, project_root, global_, logger, bundle_mcp_deps)
             if bundle_mcp_present and bundle_info.source_dir is not None
             else None
         )
@@ -474,10 +462,8 @@ def install_local_bundle(  # noqa: PLR0913
         announce_kept_mcp_writes(
             lock_path, project_root=project_root, user_scope=global_, exclude=None, logger=logger
         )
-        if mcp_conflict is not None:
-            raise mcp_conflict
-        if lsp_conflict is not None:
-            raise lsp_conflict
+        if (conflict := mcp_conflict or lsp_conflict) is not None:
+            raise conflict  # MCP first, then a kept LSP entry (#4628)
 
         # Issue #1207 D2.b: post-install compile hint for staged instructions.
         if staged_instructions and not dry_run:
