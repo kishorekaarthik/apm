@@ -297,15 +297,14 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
-        if bundle_info.source_dir is not None:  # the MCP stage's own admission, first (#7290)
-            refuse_unadmitted_bundle_mcp(
-                bundle_mcp_deps,
-                [t.name for t in targets],
-                project_root,
-                user_scope=global_,
-                logger=logger,
-                dry_run=dry_run,
-            )
+        refuse_unadmitted_bundle_mcp(  # the MCP stage's own admission, first (#7290)
+            bundle_mcp_deps if bundle_info.source_dir is not None else (),
+            [t.name for t in targets],
+            project_root,
+            user_scope=global_,
+            logger=logger,
+            dry_run=dry_run,
+        )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
         result = deploy_put_back_on_failure()(deploy)(

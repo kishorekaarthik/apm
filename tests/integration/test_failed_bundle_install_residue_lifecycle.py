@@ -509,7 +509,9 @@ def test_a_per_server_skip_never_reaches_the_pre_write_refusal(
         assert "Traceback" not in said, _evidence(result)
 
 
-@pytest.mark.xfail(strict=True, reason="the per-server skip lands with #7186 (#7287 folds it)")
+@pytest.mark.xfail(
+    strict=True, reason="#7272 the per-server skip lands with #7186 (#7287 folds it)"
+)
 @pytest.mark.parametrize("target", ["codex", "pi"])
 def test_a_per_server_skip_installs_the_rest(
     tmp_path: Path, apm_binary_path: Path, target: str
