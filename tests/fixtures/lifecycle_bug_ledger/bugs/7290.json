@@ -20,8 +20,9 @@
     "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_bundle_install_refused_after_its_hook_write_leaves_home",
     "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_per_server_skip_never_reaches_the_pre_write_refusal",
     "tests/unit/integration/test_user_config_reader.py::test_every_adapter_refuses_a_config_path_that_is_not_a_regular_file",
-    "tests/integration/test_install_local_bundle_e2e.py::TestBundleMcpWiringE2E::test_bundle_mcp_integrator_failure_fails_install"
+    "tests/integration/test_install_local_bundle_e2e.py::TestBundleMcpWiringE2E::test_bundle_mcp_integrator_failure_fails_install",
+    "tests/unit/install/test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back"
   ],
   "why_missed": "The bundle journal cells (#7229, #7262) failed the deploy itself or stopped it by an interrupt or a check refusal; none let an ordinary failure happen after the deploy and before the lockfile was staged, where the journal settled as if the command had recorded its writes.",
-  "negative_control": "On main bb21d378 (and with #7283 and #7287 merged, e084b76e) the codex folder cell fails: rc 1 without the restore line and HOME keeps .agents/skills/{s,t}, .codex/hooks.json, .codex/apm-hooks.json, the hook script and two created receipts; VER's 9-leg gate fails on v1.0.0 and main the same way. The clean-install control passes before and after. On main the FIFO cell blocks until its timeout guard."
+  "negative_control": "On main bb21d378 (and with #7283 and #7287 merged, e084b76e) the codex folder cell fails: rc 1 without the restore line and HOME keeps .agents/skills/{s,t}, .codex/hooks.json, .codex/apm-hooks.json, the hook script and two created receipts; VER's 9-leg gate fails on v1.0.0 and main the same way. The clean-install control passes before and after. test_deploy_snapshot.py::test_a_local_bundle_failure_after_its_deploy_puts_the_deployed_files_back (formerly ..._keeps_the_deployed_files, which #7229 cited for the old contract) fails on main: the journal keeps the deployed file after a later failure. On main the FIFO cell blocks until its timeout guard."
 }
