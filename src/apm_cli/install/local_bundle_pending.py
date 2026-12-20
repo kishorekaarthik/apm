@@ -12,6 +12,7 @@ against current trust, so an approved key never shows as pending;
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +74,19 @@ class PendingBundle:
     policy_subjects: StoredBundlePolicySubjects | None = None
 
 
+@dataclass(frozen=True)
+class BundleSource:
+    """Where an install read a local bundle (#7243): the path as the user typed it,
+    shown back verbatim, and that path resolved, which uninstall compares."""
+
+    typed: str
+    resolved: str
+
+    @classmethod
+    def of(cls, typed: str) -> BundleSource:
+        return cls(typed, os.path.realpath(typed))
+
+
 def _record_path(scope_dir: Path) -> Path:
     return Path(scope_dir) / _RECORD
 
@@ -104,14 +118,23 @@ def record_bundle_executables(
     exec_types: Iterable[str],
     *,
     policy_subjects: LocalBundleSubjects | None = None,
+    source: BundleSource | None = None,
 ) -> None:
-    """Record (or, with no *exec_types*, clear) one installed bundle's key and types."""
+    """Record (or, with no *exec_types* and no *source*, clear) one installed bundle's
+    key, types and *source*: where a bundle that ships executables was read (#7243).
+
+    cost: two more string fields on this existing write; no extra read or write.
+    """
     bundles = _read(scope_dir)
     types = sorted(set(exec_types))
+    entry: dict[str, Any] = {}
     if types and approval_key:
-        entry: dict[str, Any] = {"approval_key": approval_key, "exec_types": types}
+        entry = {"approval_key": approval_key, "exec_types": types}
         if policy_subjects is not None:
             entry["policy_subjects"] = _serialize_policy_subjects(policy_subjects)
+    if source is not None:
+        entry.update(source=source.typed, source_resolved=source.resolved)
+    if entry:
         bundles[slug] = entry
     elif slug in bundles:
         del bundles[slug]
@@ -266,6 +289,7 @@ class BundleRecordStage:
     approval_key: str | None
     exec_types: tuple[str, ...]
     policy_subjects: LocalBundleSubjects | None = None
+    source: BundleSource | None = None
     committed: bool = False
 
     def commit(self) -> None:
@@ -279,6 +303,7 @@ class BundleRecordStage:
             self.approval_key,
             self.exec_types,
             policy_subjects=self.policy_subjects,
+            source=self.source,
         )
 
 
@@ -300,6 +325,33 @@ def _recorded(scope_dir: Path) -> list[PendingBundle]:
             )
         )
     return found
+
+
+@dataclass(frozen=True)
+class SlotRecord:
+    """What the record holds for one installed slot (#7243, #7261)."""
+
+    approval_key: str | None
+    exec_types: tuple[str, ...]
+    source: BundleSource | None
+
+
+def slot_record(scope_dir: Path, slug: str) -> SlotRecord | None:
+    """The record's entry for *slug*, or ``None``. An entry an older APM wrote has no
+    source; a keyless install's entry has a source and no key."""
+    entry = _read(scope_dir).get(slug)
+    if not isinstance(entry, dict):
+        return None
+    key = entry.get("approval_key")
+    types = entry.get("exec_types")
+    typed, resolved = entry.get("source"), entry.get("source_resolved")
+    return SlotRecord(
+        key if isinstance(key, str) else None,
+        tuple(str(t) for t in types) if isinstance(types, list) else (),
+        BundleSource(typed, resolved)
+        if isinstance(typed, str) and isinstance(resolved, str)
+        else None,
+    )
 
 
 def recorded_bundle_slugs(scope_dir: Path) -> list[str]:
