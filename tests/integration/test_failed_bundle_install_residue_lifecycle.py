@@ -278,9 +278,10 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
 def test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """CODEX_HOME outside HOME: the same failure leaves HOME and CODEX_HOME as they were."""
+    """CODEX_HOME away from ~/.codex: the same failure leaves HOME and CODEX_HOME as they
+    were. (A CODEX_HOME outside HOME is refused before any write until #7268.)"""
     world = _World(tmp_path, apm_binary_path, "codex")
-    relocated = world.isolated.root / "elsewhere" / "codex-root"
+    relocated = world.home / "elsewhere" / "codex-root"
     relocated.mkdir(parents=True)
     world.env["CODEX_HOME"] = str(relocated)
     config = world.mcp_config()
@@ -401,7 +402,11 @@ def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
 
 def _targets_without_mcp() -> list[str]:
     """Registry targets no MCP adapter serves: a bundle's servers have nowhere to go."""
-    return sorted(set(KNOWN_TARGETS) - set(ClientFactory.supported_clients()))
+    return sorted(
+        name
+        for name in set(KNOWN_TARGETS) - set(ClientFactory.supported_clients())
+        if not KNOWN_TARGETS[name].requires_flag  # an experimental target needs its flag
+    )
 
 
 @pytest.mark.parametrize("user", [True, False], ids=["user", "project"])

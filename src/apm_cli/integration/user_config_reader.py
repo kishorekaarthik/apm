@@ -206,7 +206,10 @@ def non_regular_kind(path: Path) -> str | None:
     return "not a regular file"
 
 
-def refuse_non_regular_mcp_config(client: Any) -> bool:
+_BLOCKING_KINDS = ("a FIFO", "a socket", "a device")
+
+
+def refuse_non_regular_mcp_config(client: Any, *, blocking_only: bool = False) -> bool:
     """Whether *client*'s MCP config path exists but is not a regular file (#7290).
 
     Judged before any read or write opens it, for every adapter (the client base
@@ -219,7 +222,7 @@ def refuse_non_regular_mcp_config(client: Any) -> bool:
     except Exception:  # an adapter that cannot name its path reads as before
         return False
     kind = non_regular_kind(path)
-    if kind is None:
+    if kind is None or (blocking_only and kind not in _BLOCKING_KINDS):
         return False
     key = f"non-regular:{path}"
     if key not in _NAMED:
@@ -242,7 +245,9 @@ def judge_config_path_first(cls: type) -> None:
     """Wrap *cls*'s own config read and write so each judges the path first (#7290).
 
     A refused read returns ``None`` (a refused config, already named) and a refused
-    write ``False`` (the write was skipped), as for an unparseable file.
+    write ``False`` (the write was skipped), as for an unparseable file. A read is
+    refused only where opening could block (a FIFO, socket or device); a folder keeps
+    each reader's own error handling.
     """
     import functools
 
@@ -252,7 +257,7 @@ def judge_config_path_first(cls: type) -> None:
             continue
 
         def judged(self, *args, _method=method, _refused=refused, **kwargs):
-            if refuse_non_regular_mcp_config(self):
+            if refuse_non_regular_mcp_config(self, blocking_only=_refused is None):
                 return _refused
             return _method(self, *args, **kwargs)
 
