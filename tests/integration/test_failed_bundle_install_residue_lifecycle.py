@@ -477,6 +477,8 @@ def test_a_bundle_install_refused_after_its_hook_write_leaves_home(
 ) -> None:
     """An org-policy refusal right after the hook script is written leaves HOME as it was."""
     world = _World(tmp_path, apm_binary_path, target)
+    profile = KNOWN_TARGETS[target]
+    (world.home / (profile.user_root_dir or profile.root_dir)).mkdir(exist_ok=True)
     before = world.state()
 
     stopped = world.faulted(APM_TEST_REFUSE_AFTER="start.sh")
