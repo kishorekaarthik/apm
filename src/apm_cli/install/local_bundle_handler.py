@@ -31,7 +31,7 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
-from .bundle_admission import list_bundle_dry_run
+from .bundle_admission import list_bundle_dry_run, refuse_unadmitted_bundle_mcp
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills
@@ -297,6 +297,14 @@ def install_local_bundle(  # noqa: PLR0913
             dry_run=dry_run,
             service_writes=(bundle_mcp_deps, bundle_lsp_deps, [t.name for t in targets]),
         )
+        if bundle_info.source_dir is not None:  # the MCP stage's own admission, first (#7290)
+            refuse_unadmitted_bundle_mcp(
+                bundle_mcp_deps,
+                [t.name for t in targets],
+                project_root,
+                user_scope=global_,
+                logger=logger,
+            )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
         result = deploy_put_back_on_failure()(deploy)(

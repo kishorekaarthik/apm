@@ -4,6 +4,9 @@ PROMISE: P-INV-I7 -- a failed command preserves state: ``apm install -g <bundle>
 that fails after it deployed the bundle's hooks and skills (the MCP stage
 cannot write a target's config) exits non-zero and leaves HOME as it found it:
 no skill, no live hook, no hook record, no receipt that claims a file.
+PROMISE: P-INV-I8 -- an MCP config path that is not a regular file (a FIFO, a link
+to one) is refused by name before APM opens it: the install returns, exits 1, and
+leaves the tree byte-identical (source: #7290 record cell (g)).
 PROMISE: P-INV-I1 -- the lockfile matches the deployed files: a failure that
 records no lockfile row leaves no deployed file and no "created" receipt.
 CELL: OP=install SRC=local-bundle PRIM={hook, skill, mcp} SCOPE={user, project}
@@ -39,7 +42,7 @@ pytestmark = [
     pytest.mark.e2e,
     pytest.mark.requires_apm_binary,
     pytest.mark.skipif(os.name == "nt", reason="POSIX signals and paths"),
-    pytest.mark.promise("P-INV-I7", "P-INV-I1"),
+    pytest.mark.promise("P-INV-I7", "P-INV-I1", "P-INV-I8"),
 ]
 
 _KILL_HOOK = Path(__file__).with_name("_deploy_kill")
@@ -127,8 +130,8 @@ class _World:
         (bundle,) = sorted((src / "dist").iterdir())
         return bundle
 
-    def mcp_config(self) -> Path:
-        """The target's user-scope MCP config path under this HOME."""
+    def mcp_config(self, *, user: bool = True) -> Path:
+        """The target's MCP config path under this HOME (or this project)."""
         saved = {key: os.environ.get(key) for key in ("HOME", "CODEX_HOME")}
         os.environ["HOME"] = str(self.home)
         if self.env.get("CODEX_HOME"):
@@ -137,7 +140,7 @@ class _World:
             os.environ.pop("CODEX_HOME", None)
         try:
             client = ClientFactory.create_client(
-                self.target, project_root=self.home, user_scope=True
+                self.target, project_root=self.home if user else self.cwd, user_scope=user
             )
             return Path(client.peek_config_path())
         finally:
@@ -165,6 +168,8 @@ class _World:
                     found[key] = f"-> {os.readlink(path)}"
                 elif path.is_dir():
                     found[key] = "<dir>"
+                elif not path.is_file():
+                    found[key] = "<special>"  # a FIFO is never opened here
                 else:
                     found[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         return found
@@ -222,25 +227,31 @@ def _claimed_files(home: Path) -> list[Path]:
 def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
-    """The MCP stage cannot write the target's config (a folder sits at its path): the
-    install fails and HOME is byte-identical; the printed remedy then installs cleanly."""
+    """The MCP stage could not write the target's config (a folder sits at its path): the
+    install and its dry run refuse alike before any write, HOME is byte-identical, and
+    the printed remedy then installs cleanly."""
     world = _World(tmp_path, apm_binary_path, target)
     config = world.mcp_config()
     config.mkdir(parents=True)
     before = world.state()
 
+    planned = world.run("--dry-run")
     failed = world.run()
 
-    said = failed.stdout + failed.stderr
-    assert failed.returncode == 1, _evidence(failed)
-    assert "Traceback" not in said, _evidence(failed)
-    assert f"Failed to install {_NAME}-mcp" in said, _evidence(failed)
-    assert _RESTORED in said, _evidence(failed)
+    failure = f"MCP configuration failed for selected runtime(s): {_NAME}-mcp ({target})."
+    for result in (planned, failed):
+        said = result.stdout + result.stderr
+        assert result.returncode == 1, _evidence(result)
+        assert "Traceback" not in said, _evidence(result)
+        assert "it is a directory, not a regular file. APM left it unchanged." in said, said
+        assert failure in said, _evidence(result)
+        assert _RESTORED not in said, _evidence(result)  # nothing was written to put back
     assert world.state() == before, _evidence(failed)
     assert not (world.home / ".apm" / "apm.lock.yaml").exists(), _evidence(failed)
     assert _claimed_files(world.home) == [], _evidence(failed)
 
     # The printed remedy: fix the runtime MCP config, rerun the original command.
+    said = failed.stdout + failed.stderr
     assert "rerun the original install command, retaining --global" in said, said
     config.rmdir()
     fixed = world.run()
@@ -278,23 +289,32 @@ def test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots(
     assert _claimed_files(world.home) == [], _evidence(failed)
     assert sorted(path.name for path in relocated.iterdir()) == ["config.toml"], _evidence(failed)
 
+    # The MCP stage failing after the hook and skill writes leaves both roots too.
+    config.rmdir()
+    before = world.state()
+    stopped = world.faulted(APM_TEST_FAIL_PHASE=_MCP_STAGE)
+    assert stopped.returncode != 0, _evidence(stopped)
+    assert _RESTORED in stopped.stdout + stopped.stderr, _evidence(stopped)
+    assert world.state() == before, _evidence(stopped)
+    assert _claimed_files(world.home) == [], _evidence(stopped)
+
 
 @pytest.mark.parametrize(
     "seams",
     [
         {"APM_TEST_FAIL_PHASE": _MCP_STAGE},
-        {"APM_TEST_REFUSE_AFTER": "apm-hooks.json"},
+        {"APM_TEST_REFUSE_AFTER": "SKILL.md"},
         {"APM_TEST_INTERRUPT_PHASE": f"{_MCP_STAGE}:before"},
     ],
-    ids=["mcp-stage-fails", "refused-after-hook-record", "interrupted-before-mcp"],
+    ids=["mcp-stage-fails", "refused-after-a-skill-write", "interrupted-before-mcp"],
 )
-@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+@pytest.mark.parametrize("target", _mcp_targets())
 def test_a_bundle_install_stopped_after_its_hook_and_skill_writes_leaves_the_scope(
-    tmp_path: Path, apm_binary_path: Path, user: bool, seams: dict[str, str]
+    tmp_path: Path, apm_binary_path: Path, target: str, seams: dict[str, str]
 ) -> None:
     """Stopped after the hook and skill writes (a failing MCP stage, an org-policy
-    refusal, an interrupt), the install fails and leaves the scope byte-identical."""
-    world = _World(tmp_path, apm_binary_path, "copilot", user=user)
+    refusal, an interrupt), the -g install fails and leaves HOME byte-identical."""
+    world = _World(tmp_path, apm_binary_path, target)
     before = world.state()
 
     stopped = world.faulted(**seams)
@@ -335,3 +355,82 @@ def test_a_clean_bundle_install_and_its_dry_run_are_unchanged(
     again = world.run()
     assert again.returncode == 0, _evidence(again)
     assert world.state() == after, _evidence(again)
+
+
+_GUARD_SECONDS = 90  # a blocked read on the FIFO fails the cell instead of hanging CI
+
+
+@pytest.mark.parametrize("shape", ["fifo", "linked-fifo"])
+@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+@pytest.mark.parametrize("target", _mcp_targets())
+def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
+    tmp_path: Path, apm_binary_path: Path, target: str, user: bool, shape: str
+) -> None:
+    """A FIFO at the target's MCP config path (or a -g link to one) is named and left
+    alone: the install returns, exits 1, and the tree is byte-identical."""
+    if shape == "linked-fifo" and not user:
+        pytest.skip("the link case is the -g dotfiles layout")
+    world = _World(tmp_path, apm_binary_path, target, user=user)
+    world.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=_GUARD_SECONDS)
+    config = world.mcp_config(user=user)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    if shape == "fifo":
+        os.mkfifo(config)
+    else:
+        fifo = world.home / "dotfiles" / config.name
+        fifo.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(fifo)
+        config.symlink_to(fifo)
+    before = world.state()
+
+    refused = world.run()
+
+    said = refused.stdout + refused.stderr
+    assert refused.returncode == 1, _evidence(refused)
+    assert "Traceback" not in said, _evidence(refused)
+    assert "it is a FIFO, not a regular file. APM left it unchanged." in said, _evidence(refused)
+    assert world.state() == before, _evidence(refused)
+    assert _claimed_files(world.home) == [], _evidence(refused)
+
+
+def _targets_without_mcp() -> list[str]:
+    """Registry targets no MCP adapter serves: a bundle's servers have nowhere to go."""
+    return sorted(set(KNOWN_TARGETS) - set(ClientFactory.supported_clients()))
+
+
+@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+@pytest.mark.parametrize("target", _targets_without_mcp())
+def test_a_bundle_whose_servers_no_target_accepts_is_refused_before_any_write(
+    tmp_path: Path, apm_binary_path: Path, target: str, user: bool
+) -> None:
+    """The MCP stage's admission is asked before the deploy: the install refuses with the
+    stage's own message, writes nothing (no restore needed), and a dry run says the same."""
+    world = _World(tmp_path, apm_binary_path, target, user=user)
+    before = world.state()
+
+    planned = world.run("--dry-run")
+    refused = world.run()
+
+    for result in (planned, refused):
+        said = result.stdout + result.stderr
+        assert result.returncode == 1, _evidence(result)
+        assert "no effective target can accept their configuration" in said, _evidence(result)
+        assert _RESTORED not in said, _evidence(result)
+        assert "Traceback" not in said, _evidence(result)
+    assert world.state() == before, _evidence(refused)
+    assert _claimed_files(world.home) == [], _evidence(refused)
+
+
+def test_a_project_bundle_install_whose_mcp_stage_fails_leaves_the_project(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """Project scope: the MCP stage failing after the deploy puts the project back."""
+    world = _World(tmp_path, apm_binary_path, "copilot", user=False)
+    before = world.state()
+
+    stopped = world.faulted(APM_TEST_FAIL_PHASE=_MCP_STAGE)
+
+    assert stopped.returncode != 0, _evidence(stopped)
+    assert _RESTORED in stopped.stdout + stopped.stderr, _evidence(stopped)
+    assert world.state() == before, _evidence(stopped)
+    assert _claimed_files(world.home) == [], _evidence(stopped)

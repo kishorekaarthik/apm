@@ -365,8 +365,12 @@ class MCPClientAdapter(FinalFingerprint, ABC):
     plugin_root_project_reference: ClassVar[str | None] = None
 
     def __init_subclass__(cls, **kwargs):
-        """Finalize the project-root reference after every subclass formatter."""
+        """Finalize the project-root reference after every subclass formatter, and
+        judge the config path before every subclass config read or write (#7290)."""
         super().__init_subclass__(**kwargs)
+        from ...integration.user_config_reader import judge_config_path_first
+
+        judge_config_path_first(cls)
         formatter = cls.__dict__.get("_format_server_config")
         if formatter is None or getattr(formatter, "_finalizes_plugin_root", False):
             return

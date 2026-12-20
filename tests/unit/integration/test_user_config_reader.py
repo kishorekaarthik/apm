@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -285,3 +287,36 @@ def test_mcp_cleanup_refusal_judges_a_hermes_config_strictly(
 
     assert (refusal is None) if expected is None else (expected in refusal), refusal
     assert config.read_text(encoding="utf-8") == text
+
+
+def _project_clients() -> list[str]:
+    from apm_cli.factory import ClientFactory
+
+    return sorted(ClientFactory.supported_clients())
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+@pytest.mark.parametrize("runtime", _project_clients())
+def test_every_adapter_refuses_a_config_path_that_is_not_a_regular_file(
+    tmp_path: Path, runtime: str, kind: str
+) -> None:
+    """#7290: each MCP adapter judges its config path before it opens it: a FIFO is never
+    read (no block) and a folder never written; the read reports a refused config and
+    the write is skipped, the path left as it was."""
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(runtime, project_root=tmp_path, user_scope=False)
+    config = Path(client.peek_config_path())
+    if not config.is_relative_to(tmp_path):
+        pytest.skip(f"{runtime} has no project-scope config path")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "fifo":
+        os.mkfifo(config)
+    else:
+        config.mkdir()
+
+    assert client.get_current_config() is None
+    assert client.update_config({"s": {"command": "x"}}) is False
+    assert stat.S_ISFIFO(config.lstat().st_mode) if kind == "fifo" else config.is_dir()
+    assert list(config.parent.iterdir()) == [config]

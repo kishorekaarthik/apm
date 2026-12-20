@@ -180,6 +180,87 @@ def warn_unparseable_once(exc: UnparseableUserConfigError, path: Path, next_step
     library_logger().warning(f"{exc} {next_step}", symbol="warning")
 
 
+def non_regular_kind(path: Path) -> str | None:
+    """What *path* is when it exists but is not a regular file (links followed), else ``None``.
+
+    One ``stat``, which never opens the path: a FIFO, socket or device is judged
+    without blocking on it (#7290).
+    """
+    import stat
+
+    try:
+        mode = Path(path).stat().st_mode
+    except OSError:
+        return None  # missing or unreadable: each reader's own handling decides
+    if stat.S_ISREG(mode):
+        return None
+    for test, kind in (
+        (stat.S_ISDIR, "a directory"),
+        (stat.S_ISFIFO, "a FIFO"),
+        (stat.S_ISSOCK, "a socket"),
+        (stat.S_ISCHR, "a device"),
+        (stat.S_ISBLK, "a device"),
+    ):
+        if test(mode):
+            return kind
+    return "not a regular file"
+
+
+def refuse_non_regular_mcp_config(client: Any) -> bool:
+    """Whether *client*'s MCP config path exists but is not a regular file (#7290).
+
+    Judged before any read or write opens it, for every adapter (the client base
+    wraps its config read and write in this check): such a path is named once per
+    run and left as it is, the read reports a refused config and the write is
+    skipped, so the install fails without blocking on a FIFO or replacing it.
+    """
+    try:
+        path = Path(client.peek_config_path())
+    except Exception:  # an adapter that cannot name its path reads as before
+        return False
+    kind = non_regular_kind(path)
+    if kind is None:
+        return False
+    key = f"non-regular:{path}"
+    if key not in _NAMED:
+        _NAMED.add(key)
+        from apm_cli.core.command_logger import library_logger
+
+        user_scope = bool(getattr(client, "user_scope", False))
+        shown = display_path(
+            path, None if user_scope else client.project_root, user_scope=user_scope
+        )
+        library_logger().warning(
+            f"Cannot use MCP config {shown}: it is {kind}, not a regular file. APM left it "
+            "unchanged. Replace it with a regular file or remove it, then retry.",
+            symbol="warning",
+        )
+    return True
+
+
+def judge_config_path_first(cls: type) -> None:
+    """Wrap *cls*'s own config read and write so each judges the path first (#7290).
+
+    A refused read returns ``None`` (a refused config, already named) and a refused
+    write ``False`` (the write was skipped), as for an unparseable file.
+    """
+    import functools
+
+    for name, refused in (("get_current_config", None), ("update_config", False)):
+        method = cls.__dict__.get(name)
+        if method is None or getattr(method, "_judges_config_path", False):
+            continue
+
+        def judged(self, *args, _method=method, _refused=refused, **kwargs):
+            if refuse_non_regular_mcp_config(self):
+                return _refused
+            return _method(self, *args, **kwargs)
+
+        judged = functools.wraps(method)(judged)
+        judged._judges_config_path = True
+        setattr(cls, name, judged)
+
+
 def parse_mcp_json_or_warn(text: str, path: Path, root: Path | None) -> Any:
     """Parse an MCP JSON config for a merge, or warn by name and return :data:`REFUSED`.
 
