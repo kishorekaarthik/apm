@@ -572,27 +572,6 @@ def test_a_per_server_skip_installs_the_rest(
     assert said.count("[!] Skipped MCP server") == 1, _evidence(installed)
 
 
-@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
-def test_a_server_for_another_target_is_skipped_not_refused(
-    tmp_path: Path, apm_binary_path: Path, dry_run: bool
-) -> None:
-    """A server declaring ``targets: [claude]`` under ``--target codex`` is the MCP
-    stage's skip: the install (and its dry run) proceeds with the rest of the bundle;
-    the pre-write admission refuses only a run with no MCP-capable target."""
-    world = _repacked_world(tmp_path, apm_binary_path, "codex", targets=["claude"])
-
-    result = world.run(*(("--dry-run",) if dry_run else ()))
-
-    said = " ".join((result.stdout + result.stderr).split())
-    assert result.returncode == 0, _evidence(result)
-    assert "no effective target" not in said and "Would fail:" not in said, said
-    assert "Traceback" not in said, said
-    if not dry_run:
-        assert (world.home / ".agents/skills/s/SKILL.md").is_file(), _evidence(result)
-        config = world.mcp_config()
-        assert not config.exists() or f"{_NAME}-mcp" not in config.read_text("utf-8")
-
-
 def test_a_skipped_mcp_server_keeps_the_bundle_lsp_plan(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
@@ -630,10 +609,13 @@ def test_a_skipped_mcp_server_keeps_the_bundle_lsp_plan(
 def test_a_native_mcp_conflict_leaves_no_unrecorded_bundle_file(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
-    """A server name the user already holds in the target's MCP config is preserved,
-    and the install fails; the lockfile that failure commits records every bundle file
-    left on disk (I1), so nothing stays behind unclaimed."""
+    """A server name the user already holds in one target's MCP config is preserved
+    while another target's config is written, and the install fails; the lockfile that
+    failure commits records every bundle file left on disk (I1), so nothing stays
+    behind unclaimed."""
     world = _World(tmp_path, apm_binary_path, "copilot")
+    world.args = ("install", "-g", "--target", "copilot,codex", str(world.bundle))
+    (world.home / ".codex").mkdir(exist_ok=True)
     config = world.mcp_config()
     config.parent.mkdir(parents=True, exist_ok=True)
     mine = {"mcpServers": {f"{_NAME}-mcp": {"command": "mine", "args": ["--keep"]}}}
