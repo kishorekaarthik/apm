@@ -748,6 +748,16 @@ def _record_managed_server(
         written_connections.add((runtime, server_name))
 
 
+def strict_config_failure_message(failed_installations: list[str]) -> str:
+    """The one footer naming each failed ``server (runtime)`` and the next step."""
+    return (
+        "MCP configuration failed for selected runtime(s): "
+        + ", ".join(failed_installations)
+        + ". Fix the failed runtime MCP config and rerun the original install command, "
+        "retaining --global and any --target selection."
+    )
+
+
 def _raise_strict_config_failures(
     failed_installations: list[str],
     *,
@@ -757,12 +767,7 @@ def _raise_strict_config_failures(
     """Render one failure footer, then fail without a success summary."""
     if not failed_installations:
         return
-    message = (
-        "MCP configuration failed for selected runtime(s): "
-        + ", ".join(failed_installations)
-        + ". Fix the failed runtime MCP config and rerun the original install command, "
-        "retaining --global and any --target selection."
-    )
+    message = strict_config_failure_message(failed_installations)
     if console:
         _rich_echo(f"{STATUS_SYMBOLS['cross']} {message}", color="red")
     else:

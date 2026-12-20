@@ -168,22 +168,30 @@ def list_bundle_dry_run(
 
 
 def refuse_unadmitted_bundle_mcp(
-    mcp_deps: Sequence[Any], runtimes: Sequence[str], project_root: Any, *, user_scope: bool, logger
+    mcp_deps: Sequence[Any],
+    runtimes: Sequence[str],
+    project_root: Any,
+    *,
+    user_scope: bool,
+    logger,
+    dry_run: bool = False,
 ) -> None:
     """Refuse, before the bundle writes anything, MCP servers its MCP stage would fail (#7290).
 
-    Asks the admission the dry run lists through (:func:`admitted_runtimes`, the
-    writer's own per-runtime skip, then :func:`writing_runtimes`): no target of the
-    run accepts the servers, or a runtime they reach has a config path that is not a
-    regular file (named, never opened). The refusal is the stage's own, so the install
-    and its dry run fail alike with nothing written. An empty target list configures
-    nothing and is not refused, as in the stage.
+    Two refusals, each the stage's own: no MCP-capable target of the run is reached
+    by the servers (:func:`writing_runtimes`), or a runtime the dry run lists as
+    written (:func:`admitted_runtimes`, the writer's per-runtime skip) has a config
+    path that is not a regular file (named, never opened). A per-server skip or
+    refusal is left to the stage. The install exits 1 with the stage's message and
+    nothing written; a dry run reports the same cause and keeps the preview's exit
+    code. An empty target list configures nothing and is not refused, as in the stage.
     """
     from ..deps.lockfile import LockFile
     from ..factory import ClientFactory
     from ..integration.mcp_integrator_install import (
         _raise_strict_config_failures,
         mcp_dependency_runtimes,
+        strict_config_failure_message,
     )
     from ..integration.user_config_reader import refuse_non_regular_mcp_config
     from .config_writes import writing_runtimes
@@ -195,14 +203,18 @@ def refuse_unadmitted_bundle_mcp(
     clients = ClientFactory.supported_clients()
     candidates = [runtime for runtime in runtimes if runtime in clients]
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
-    admitted = admitted_runtimes(candidates, mcp_deps, project_root, user_scope, None)
-    writing = writing_runtimes(admitted, mcp_deps, lockfile)
-    if not writing:
-        admitted_runtimes(candidates, mcp_deps, project_root, user_scope, logger.warning)
-        raise RequiredIntegrationError(
+    if not writing_runtimes(candidates, mcp_deps, lockfile):
+        cause = (
             "MCP dependencies are declared, but no effective target can accept "
             "their configuration. Choose a supported --target and retry."
         )
+        if dry_run:
+            logger.warning(f"Would fail: {cause}")
+            return
+        raise RequiredIntegrationError(cause)
+    # A runtime that skips every server it reaches writes no config: the stage names it.
+    admitted = admitted_runtimes(candidates, mcp_deps, project_root, user_scope, None)
+    writing = writing_runtimes(admitted, mcp_deps, lockfile)
     blocked = [
         runtime
         for runtime in writing
@@ -218,6 +230,9 @@ def refuse_unadmitted_bundle_mcp(
         for dep in mcp_deps
         if runtime in mcp_dependency_runtimes(dep, writing)
     ]
+    if failed and dry_run:
+        logger.warning(f"Would fail: {strict_config_failure_message(failed)}")
+        return
     _raise_strict_config_failures(failed, console=None, logger=logger)
 
 

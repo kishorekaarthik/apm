@@ -304,6 +304,7 @@ def install_local_bundle(  # noqa: PLR0913
                 project_root,
                 user_scope=global_,
                 logger=logger,
+                dry_run=dry_run,
             )
         before_deploy()  # validated and admitted: only now may the scope re-check write
         # A refused deploy changes nothing (#7229); a later failure keeps what it wrote.
