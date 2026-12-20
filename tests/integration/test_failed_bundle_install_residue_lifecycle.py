@@ -572,6 +572,55 @@ def test_a_per_server_skip_installs_the_rest(
     assert said.count("[!] Skipped MCP server") == 1, _evidence(installed)
 
 
+def _targeted_server_world(tmp_path: Path, binary: Path, target: str, targets: list) -> _World:
+    """The world, its bundle packed from a hand-written ``.mcp.json`` whose server keeps
+    its ``targets:`` (a ``claude-plugin`` pack drops the field from ``apm.yml`` servers)."""
+    world = _World(tmp_path, binary, target)
+    src = world.isolated.work_root / "src"
+    shutil.rmtree(src / "dist")
+    manifest = (src / "apm.yml").read_text(encoding="ascii").split("dependencies:")[0]
+    _write(src / "apm.yml", manifest + "dependencies:\n  apm: []\n")
+    server = {"command": "node", "args": ["server.js"], "type": "stdio", "targets": targets}
+    _write(src / ".mcp.json", json.dumps({"mcpServers": {f"{_NAME}-mcp": server}}))
+    packed = world.runner.run(
+        ("pack", "--format", "claude-plugin", "-o", str(src / "dist")),
+        cwd=src,
+        env=world.env,
+        scenario_id="pack",
+    )
+    assert packed.returncode == 0, _evidence(packed)
+    (world.bundle,) = sorted((src / "dist").iterdir())
+    world.args = (*world.args[:-1], str(world.bundle))
+    assert '"targets"' in (world.bundle / ".mcp.json").read_text(encoding="utf-8")
+    return world
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+def test_a_server_for_another_target_is_skipped_not_refused(
+    tmp_path: Path, apm_binary_path: Path, dry_run: bool
+) -> None:
+    """A server declaring ``targets: [claude]`` under ``--target codex`` is the MCP
+    stage's skip, named once: the install (and its dry run) exits 0 with the rest of
+    the bundle; the pre-write admission refuses only a run with no MCP-capable target."""
+    world = _targeted_server_world(tmp_path, apm_binary_path, "codex", ["claude"])
+    before = world.state()
+
+    result = world.run(*(("--dry-run",) if dry_run else ()))
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, _evidence(result)
+    assert "no effective target" not in said and "Would fail:" not in said, said
+    assert "Traceback" not in said, said
+    if dry_run:
+        assert world.state() == before, _evidence(result)
+        return
+    skip = "MCP server targets [claude] do not overlap active install targets [codex]"
+    assert said.count(skip) == 1, said
+    assert (world.home / ".agents/skills/s/SKILL.md").is_file(), _evidence(result)
+    config = world.mcp_config()
+    assert not config.exists() or f"{_NAME}-mcp" not in config.read_text("utf-8")
+
+
 def test_a_skipped_mcp_server_keeps_the_bundle_lsp_plan(
     tmp_path: Path, apm_binary_path: Path
 ) -> None:
