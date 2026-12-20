@@ -98,9 +98,14 @@ class _World:
             self.args = ("install", "--target", target, str(self.bundle))
         self.roots = (self.home,) if user else (self.cwd, self.home)
 
-    def _pack(self) -> Path:
-        """Author ``nb-hooked`` (two skills, a SessionStart hook, one MCP server), pack it."""
+    def _pack(self, lsp: dict | None = None, **server_fields: object) -> Path:
+        """Author ``nb-hooked`` (two skills, a SessionStart hook, one MCP server), pack it.
+
+        *server_fields* replace the server's own fields (``args``, ``targets``); *lsp*
+        adds a ``.lsp.json`` of those LSP servers."""
         src = self.isolated.work_root / "src"
+        if lsp is not None:
+            _write(src / ".lsp.json", json.dumps(lsp))
         _write(src / ".apm/skills/s/SKILL.md", "---\nname: s\ndescription: hooked\n---\nS.\n")
         _write(src / ".apm/skills/t/SKILL.md", "---\nname: t\ndescription: second\n---\nT.\n")
         _write(src / "scripts/start.sh", "#!/bin/sh\necho hi\n", 0o755)
@@ -115,6 +120,7 @@ class _World:
             "transport": "stdio",
             "command": "node",
             "args": ["server.js"],
+            **server_fields,
         }
         _write(
             src / "apm.yml",
@@ -508,26 +514,34 @@ def test_a_bundle_install_refused_after_its_hook_write_leaves_home(
     assert _claimed_files(world.home) == [], _evidence(stopped)
 
 
-def _plugin_root_world(tmp_path: Path, binary: Path, target: str) -> _World:
+def _repacked_world(
+    tmp_path: Path, binary: Path, target: str, lsp: dict | None = None, **server_fields
+) -> _World:
+    """The world, its bundle repacked with the server's *server_fields* (and *lsp*)."""
     world = _World(tmp_path, binary, target)
-    src = world.isolated.work_root / "src"
-    manifest = (src / "apm.yml").read_text(encoding="ascii")
-    _write(src / "apm.yml", manifest.replace('["server.js"]', '["${CLAUDE_PLUGIN_ROOT}/s.js"]'))
-    shutil.rmtree(src / "dist")
-    world.bundle = world._pack()
+    shutil.rmtree(world.isolated.work_root / "src" / "dist")
+    world.bundle = world._pack(lsp, **server_fields)
     world.args = (*world.args[:-1], str(world.bundle))
     return world
 
 
-@pytest.mark.parametrize("target", ["codex", "pi"])
+def _plugin_root_world(tmp_path: Path, binary: Path, target: str) -> _World:
+    world = _repacked_world(tmp_path, binary, target, args=["${CLAUDE_PLUGIN_ROOT}/s.js"])
+    mcp = (world.bundle / ".mcp.json").read_text(encoding="utf-8")
+    assert "${CLAUDE_PLUGIN_ROOT}/s.js" in mcp, mcp  # the packed server keeps the launcher
+    return world
+
+
+_PLUGIN_ROOT_TARGETS = [name for name in ("codex", "pi") if name in _mcp_targets()]
+
+
+@pytest.mark.parametrize("target", _PLUGIN_ROOT_TARGETS)
 def test_a_per_server_skip_never_reaches_the_pre_write_refusal(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
     """A server one target cannot write (a ${CLAUDE_PLUGIN_ROOT} launcher) is the MCP
     stage's per-server decision: the pre-write admission never reports "no effective
     target" for it, in the install or its dry run."""
-    if target not in _mcp_targets():
-        pytest.skip(f"{target} is not an MCP-capable user-scope target")
     world = _plugin_root_world(tmp_path, apm_binary_path, target)
 
     planned = world.run("--dry-run")
@@ -543,7 +557,7 @@ def test_a_per_server_skip_never_reaches_the_pre_write_refusal(
 @pytest.mark.xfail(
     strict=True, reason="#7272 the per-server skip lands with #7186 (#7287 folds it)"
 )
-@pytest.mark.parametrize("target", ["codex", "pi"])
+@pytest.mark.parametrize("target", _PLUGIN_ROOT_TARGETS)
 def test_a_per_server_skip_installs_the_rest(
     tmp_path: Path, apm_binary_path: Path, target: str
 ) -> None:
@@ -556,3 +570,88 @@ def test_a_per_server_skip_installs_the_rest(
     said = installed.stdout + installed.stderr
     assert installed.returncode == 0, _evidence(installed)
     assert said.count("[!] Skipped MCP server") == 1, _evidence(installed)
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["install", "dry-run"])
+def test_a_server_for_another_target_is_skipped_not_refused(
+    tmp_path: Path, apm_binary_path: Path, dry_run: bool
+) -> None:
+    """A server declaring ``targets: [claude]`` under ``--target codex`` is the MCP
+    stage's skip: the install (and its dry run) proceeds with the rest of the bundle;
+    the pre-write admission refuses only a run with no MCP-capable target."""
+    world = _repacked_world(tmp_path, apm_binary_path, "codex", targets=["claude"])
+
+    result = world.run(*(("--dry-run",) if dry_run else ()))
+
+    said = " ".join((result.stdout + result.stderr).split())
+    assert result.returncode == 0, _evidence(result)
+    assert "no effective target" not in said and "Would fail:" not in said, said
+    assert "Traceback" not in said, said
+    if not dry_run:
+        assert (world.home / ".agents/skills/s/SKILL.md").is_file(), _evidence(result)
+        config = world.mcp_config()
+        assert not config.exists() or f"{_NAME}-mcp" not in config.read_text("utf-8")
+
+
+def test_a_skipped_mcp_server_keeps_the_bundle_lsp_plan(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A Copilot bundle whose MCP server Copilot skips (an ``${input:...}`` argument)
+    still wires its LSP server: the dry run lists the LSP config the install writes."""
+    lsp = {"nb-lsp": {"command": "pyright-langserver", "args": ["--stdio"]}}
+    lsp["nb-lsp"]["extensionToLanguage"] = {".py": "python"}
+    world = _repacked_world(tmp_path, apm_binary_path, "copilot", lsp, args=["${input:token}"])
+    (world.home / ".copilot").mkdir(exist_ok=True)
+    before = world.state()
+
+    planned = world.run("--dry-run")
+    assert planned.returncode == 0, _evidence(planned)
+    assert world.state() == before, _evidence(planned)
+    installed = world.run()
+
+    assert installed.returncode == 0, _evidence(installed)
+    written = sorted(
+        path
+        for path in world.home.rglob("*")
+        if path.is_file()
+        and "apm_modules" not in path.parts
+        and path.name not in ("apm.yml", "apm.lock.yaml")
+        and "nb-lsp" in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert written, _evidence(installed)
+    listed = " ".join(planned.stdout.split())
+    for path in written:
+        assert str(path) in listed or path.relative_to(world.home).as_posix() in listed, (
+            path,
+            _evidence(planned),
+        )
+
+
+def test_a_native_mcp_conflict_leaves_no_unrecorded_bundle_file(
+    tmp_path: Path, apm_binary_path: Path
+) -> None:
+    """A server name the user already holds in the target's MCP config is preserved,
+    and the install fails; the lockfile that failure commits records every bundle file
+    left on disk (I1), so nothing stays behind unclaimed."""
+    world = _World(tmp_path, apm_binary_path, "copilot")
+    config = world.mcp_config()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    mine = {"mcpServers": {f"{_NAME}-mcp": {"command": "mine", "args": ["--keep"]}}}
+    config.write_text(json.dumps(mine), encoding="utf-8")
+
+    failed = world.run()
+
+    said = " ".join((failed.stdout + failed.stderr).split())
+    assert failed.returncode != 0, _evidence(failed)
+    assert "MCP installation incomplete" in said, _evidence(failed)
+    assert json.loads(config.read_text(encoding="utf-8")) == mine, _evidence(failed)
+    lock = world.home / ".apm" / "apm.lock.yaml"
+    recorded = lock.read_text(encoding="utf-8") if lock.exists() else ""
+    left = [
+        rel
+        for rel in (".agents/skills/s/SKILL.md", ".agents/skills/t/SKILL.md")
+        if (world.home / rel).exists()
+    ]
+    unrecorded = [rel for rel in left if rel not in recorded]
+    assert unrecorded == [], (unrecorded, recorded, _evidence(failed))
+    assert all(path.exists() for path in _claimed_files(world.home)), _evidence(failed)

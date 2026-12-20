@@ -31,7 +31,11 @@ import click
 from ..agent_plugins.constants import COM_MICROSOFT_APM_NAMESPACE
 from ..bundle.formats import BundleFormat
 from ..core.remediation import BUNDLE_INSTRUCTIONS_STAGED, runnable_compile
-from .bundle_admission import list_bundle_dry_run, refuse_unadmitted_bundle_mcp
+from .bundle_admission import (
+    list_bundle_dry_run,
+    refuse_unadmitted_bundle_mcp,
+    wire_bundle_mcp_recorded,
+)
 from .deployed_paths import log_bundle_deployed
 from .local_bundle_paths import home_relative_claims as _home_relative_claims
 from .skill_path_migration import migrate_bundle_legacy_skills
@@ -356,21 +360,15 @@ def install_local_bundle(  # noqa: PLR0913
             )
             return
 
-        if bundle_mcp_present and bundle_info.source_dir is not None:
-            from apm_cli.install.mcp.write_receipts import journal_mcp_writes
-
-            # The bundle's MCP writes are recorded like any install's (#4801).
-            with journal_mcp_writes(project_root, user_scope=global_, logger=logger):
-                _wire_legacy_bundle_mcp_servers(
-                    bundle_format=bundle_info.format,
-                    targets=targets,
-                    project_root=project_root,
-                    user_scope=global_,
-                    verbose=getattr(logger, "verbose", False),
-                    logger=logger,
-                    deps=bundle_mcp_deps,
-                    owner=_bundle_owner_key(bundle_info),
-                )
+        # A partial MCP conflict commits what it wrote: it fails only once the bundle's
+        # files are recorded too, never leaving them unrecorded (#7290 review).
+        mcp_conflict = (
+            wire_bundle_mcp_recorded(
+                bundle_info, targets, project_root, global_, logger, bundle_mcp_deps
+            )
+            if bundle_mcp_present and bundle_info.source_dir is not None
+            else None
+        )
         # A kept user LSP entry fails install only after files and receipts are recorded (#4628).
         lsp_conflict = (
             _wire_bundle_lsp_servers(
@@ -476,6 +474,8 @@ def install_local_bundle(  # noqa: PLR0913
         announce_kept_mcp_writes(
             lock_path, project_root=project_root, user_scope=global_, exclude=None, logger=logger
         )
+        if mcp_conflict is not None:
+            raise mcp_conflict
         if lsp_conflict is not None:
             raise lsp_conflict
 

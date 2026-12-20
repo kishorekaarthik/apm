@@ -146,15 +146,14 @@ def list_bundle_dry_run(
     from .skill_path_migration import preview_bundle_legacy_skills
 
     mcp_deps, lsp_deps, runtimes, wires_mcp = services
-    # The writer's own per-runtime skip decides which configs it writes, and warns here as there.
+    # The writer's own per-runtime skip decides which MCP configs it writes, and warns here
+    # as there; LSP servers are wired to every target, whatever the MCP skip (#7290 review).
     admitted = admitted_runtimes(runtimes, mcp_deps, home, user_scope, logger.warning)
-    servers = service_config_files(
-        (mcp_deps, lsp_deps, admitted),
-        home,
-        user_scope=user_scope,
-        files=paths,
-        wires_mcp=wires_mcp,
-    )
+    planned = {"user_scope": user_scope, "files": paths}
+    servers = [
+        *service_config_files((mcp_deps, (), admitted), home, wires_mcp=wires_mcp, **planned),
+        *service_config_files(((), lsp_deps, runtimes), home, wires_mcp=False, **planned),
+    ]
     files = list(dict.fromkeys(paths))
     edited = [path for path in dict.fromkeys((*configs, *servers)) if path not in files]
     logger.dry_run_notice(f"Would deploy {len(files)} file(s) from local bundle")
@@ -661,3 +660,28 @@ def _unverified_files(
         elif compute_file_hash(path) != expected:
             altered.append(rel)
     return altered, unhashed
+
+
+def wire_bundle_mcp_recorded(bundle_info, targets, project_root, global_, logger, deps):
+    """Wire the bundle's MCP servers, their writes recorded like any install's (#4801);
+    a partial native conflict is returned, for the caller to raise once it recorded
+    the bundle's files."""
+    from .errors import MCPNativeConflictError
+    from .local_bundle_handler import _bundle_owner_key, _wire_legacy_bundle_mcp_servers
+    from .mcp.write_receipts import journal_mcp_writes
+
+    try:
+        with journal_mcp_writes(project_root, user_scope=global_, logger=logger):
+            _wire_legacy_bundle_mcp_servers(
+                bundle_format=bundle_info.format,
+                targets=targets,
+                project_root=project_root,
+                user_scope=global_,
+                verbose=getattr(logger, "verbose", False),
+                logger=logger,
+                deps=deps,
+                owner=_bundle_owner_key(bundle_info),
+            )
+    except MCPNativeConflictError as exc:
+        return exc
+    return None
