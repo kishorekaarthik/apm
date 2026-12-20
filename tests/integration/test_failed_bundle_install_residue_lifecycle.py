@@ -372,8 +372,12 @@ def test_a_clean_bundle_install_and_its_dry_run_are_unchanged(
 _GUARD_SECONDS = 90  # a blocked read on the FIFO fails the cell instead of hanging CI
 
 
-@pytest.mark.parametrize("shape", ["fifo", "linked-fifo"])
-@pytest.mark.parametrize("user", [True, False], ids=["user", "project"])
+# The linked shape is the -g dotfiles layout only: project scope refuses every link.
+@pytest.mark.parametrize(
+    ("user", "shape"),
+    [(True, "fifo"), (True, "linked-fifo"), (False, "fifo")],
+    ids=["user-fifo", "user-linked-fifo", "project-fifo"],
+)
 @pytest.mark.parametrize("target", _mcp_targets())
 def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
     tmp_path: Path, apm_binary_path: Path, target: str, user: bool, shape: str
@@ -381,8 +385,6 @@ def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
     """A FIFO at the target's MCP config path (or a -g link to one) is named and left
     alone: the install returns, exits 1, and the tree is byte-identical. The printed
     remedy then installs: the FIFO replaced with a regular file, or the link removed."""
-    if shape == "linked-fifo" and not user:
-        pytest.skip("the link case is the -g dotfiles layout")
     world = _World(tmp_path, apm_binary_path, target, user=user)
     world.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=_GUARD_SECONDS)
     config = world.mcp_config(user=user)
