@@ -379,13 +379,16 @@ def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
     tmp_path: Path, apm_binary_path: Path, target: str, user: bool, shape: str
 ) -> None:
     """A FIFO at the target's MCP config path (or a -g link to one) is named and left
-    alone: the install returns, exits 1, and the tree is byte-identical."""
+    alone: the install returns, exits 1, and the tree is byte-identical. The printed
+    remedy then installs: the FIFO replaced with a regular file, or the link removed."""
     if shape == "linked-fifo" and not user:
         pytest.skip("the link case is the -g dotfiles layout")
     world = _World(tmp_path, apm_binary_path, target, user=user)
     world.runner = ApmLifecycleRunner((str(apm_binary_path),), timeout_seconds=_GUARD_SECONDS)
     config = world.mcp_config(user=user)
     config.parent.mkdir(parents=True, exist_ok=True)
+    if not user:  # a project opts in to its target's folder (OpenCode needs .opencode/)
+        (world.cwd / KNOWN_TARGETS[target].root_dir).mkdir(exist_ok=True)
     if shape == "fifo":
         os.mkfifo(config)
     else:
@@ -401,8 +404,22 @@ def test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened(
     assert refused.returncode == 1, _evidence(refused)
     assert "Traceback" not in said, _evidence(refused)
     assert "it is a FIFO, not a regular file. APM left it unchanged." in said, _evidence(refused)
+    assert "Replace it with a regular file or remove it, then retry." in said, _evidence(refused)
     assert world.state() == before, _evidence(refused)
     assert _claimed_files(world.home) == [], _evidence(refused)
+
+    # The printed remedy: replace the FIFO with a regular file, or remove the link.
+    config.unlink()
+    if shape == "fifo":  # an empty document of the config's format
+        config.write_text("{}\n" if config.suffix.startswith(".json") else "", encoding="utf-8")
+    fixed = world.run()
+    assert fixed.returncode == 0, _evidence(fixed)
+    assert config.is_file() and not config.is_symlink(), _evidence(fixed)
+    assert f"{_NAME}-mcp" in config.read_text(encoding="utf-8"), _evidence(fixed)
+    settled = world.state()
+    again = world.run()
+    assert again.returncode == 0, _evidence(again)
+    assert world.state() == settled, _evidence(again)
 
 
 def _targets_without_mcp() -> list[str]:
