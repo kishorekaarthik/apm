@@ -275,13 +275,18 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     assert world.state() == settled, _evidence(again)
 
 
+@pytest.mark.parametrize("placement", ["within-home", "outside-home"])
 def test_a_failed_bundle_install_under_a_relocated_codex_home_leaves_both_roots(
-    tmp_path: Path, apm_binary_path: Path
+    tmp_path: Path, apm_binary_path: Path, placement: str
 ) -> None:
-    """CODEX_HOME away from ~/.codex: the same failure leaves HOME and CODEX_HOME as they
-    were. (A CODEX_HOME outside HOME is refused before any write until #7268.)"""
+    """CODEX_HOME away from ~/.codex, inside HOME or outside it: the same failure leaves
+    HOME and CODEX_HOME as they were."""
     world = _World(tmp_path, apm_binary_path, "codex")
-    relocated = world.home / "elsewhere" / "codex-root"
+    if placement == "within-home":
+        relocated = world.home / "elsewhere" / "codex-root"
+    else:
+        relocated = tmp_path / "outside" / "codex-root"
+        assert not relocated.is_relative_to(world.home), relocated
     relocated.mkdir(parents=True)
     world.env["CODEX_HOME"] = str(relocated)
     config = world.mcp_config()
