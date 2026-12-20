@@ -178,11 +178,12 @@ def refuse_unadmitted_bundle_mcp(
 ) -> None:
     """Refuse, before the bundle writes anything, MCP servers its MCP stage would fail (#7290).
 
-    Two refusals, each the stage's own: no MCP-capable target of the run is reached
-    by the servers (:func:`writing_runtimes`), or a runtime the dry run lists as
-    written (:func:`admitted_runtimes`, the writer's per-runtime skip) has a config
-    path that is not a regular file (named, never opened). A per-server skip or
-    refusal is left to the stage. The install exits 1 with the stage's message and
+    Two refusals, each the stage's own: the run has no MCP-capable target at all
+    (the stage's ``_no_mcp_runtime``), or a runtime the dry run lists as written
+    (:func:`admitted_runtimes`, the writer's per-runtime skip, narrowed by each
+    server's ``targets:``) has a config path that is not a regular file (named,
+    never opened). A per-server skip (a ``targets:`` mismatch included) or refusal
+    is left to the stage. The install exits 1 with the stage's message and
     nothing written; a dry run reports the same cause and keeps the preview's exit
     code. An empty target list configures nothing and is not refused, as in the stage.
     """
@@ -202,8 +203,7 @@ def refuse_unadmitted_bundle_mcp(
         return
     clients = ClientFactory.supported_clients()
     candidates = [runtime for runtime in runtimes if runtime in clients]
-    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
-    if not writing_runtimes(candidates, mcp_deps, lockfile):
+    if not candidates:
         cause = (
             "MCP dependencies are declared, but no effective target can accept "
             "their configuration. Choose a supported --target and retry."
@@ -213,6 +213,7 @@ def refuse_unadmitted_bundle_mcp(
             return
         raise RequiredIntegrationError(cause)
     # A runtime that skips every server it reaches writes no config: the stage names it.
+    lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
     admitted = admitted_runtimes(candidates, mcp_deps, project_root, user_scope, None)
     writing = writing_runtimes(admitted, mcp_deps, lockfile)
     blocked = [
