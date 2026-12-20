@@ -861,6 +861,13 @@ def test_a_project_without_claude_installs_a_packed_bundle_as_the_previous_relea
             for ln in said_before
             if not _MCP_LINES.match(ln) and "'scripts/start.sh'" not in ln
         ]
+    if route == "named" and "apm_modules/.local-bundle-pending.json" not in previous:
+        # A sanctioned delta (#7243, #7261): a bundle that ships hooks records the path
+        # it was installed from in APM's internal bundle record.
+        record = json.loads(state.pop("apm_modules/.local-bundle-pending.json") or b"{}")
+        assert record["bundles"]["rh-pack"]["source"] == str(bundle), record
+        if "apm_modules" not in previous:
+            state.pop("apm_modules")
     assert state == previous, _evidence(installed)
     assert _lock(scope.root) == previous_lock, _evidence(installed)
     assert said == said_before, _evidence(installed)
