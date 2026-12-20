@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -238,14 +239,19 @@ def test_a_bundle_install_whose_mcp_config_is_a_folder_leaves_home_as_it_was(
     planned = world.run("--dry-run")
     failed = world.run()
 
+    # The preview reports what the install would decide and keeps its exit code 0, as
+    # "Would be blocked by policy" does; the install refuses before its first write.
     failure = f"MCP configuration failed for selected runtime(s): {_NAME}-mcp ({target})."
+    planned_said = planned.stdout + planned.stderr
+    assert planned.returncode == 0, _evidence(planned)
+    assert f"Would fail: {failure}" in " ".join(planned_said.split()), _evidence(planned)
     for result in (planned, failed):
         said = result.stdout + result.stderr
-        assert result.returncode == 1, _evidence(result)
         assert "Traceback" not in said, _evidence(result)
         assert "it is a directory, not a regular file. APM left it unchanged." in said, said
-        assert failure in said, _evidence(result)
         assert _RESTORED not in said, _evidence(result)  # nothing was written to put back
+    assert failed.returncode == 1, _evidence(failed)
+    assert failure in " ".join((failed.stdout + failed.stderr).split()), _evidence(failed)
     assert world.state() == before, _evidence(failed)
     assert not (world.home / ".apm" / "apm.lock.yaml").exists(), _evidence(failed)
     assert _claimed_files(world.home) == [], _evidence(failed)
@@ -404,17 +410,26 @@ def test_a_bundle_whose_servers_no_target_accepts_is_refused_before_any_write(
     tmp_path: Path, apm_binary_path: Path, target: str, user: bool
 ) -> None:
     """The MCP stage's admission is asked before the deploy: the install refuses with the
-    stage's own message, writes nothing (no restore needed), and a dry run says the same."""
+    stage's own rc 1 and message, as on main, but writes nothing (no restore needed); the
+    dry run names the same cause and keeps the preview's exit code 0."""
     world = _World(tmp_path, apm_binary_path, target, user=user)
     before = world.state()
 
     planned = world.run("--dry-run")
     refused = world.run()
 
+    cause = (
+        "MCP dependencies are declared, but no effective target can accept their "
+        "configuration. Choose a supported --target and retry."
+    )
+    assert planned.returncode == 0, _evidence(planned)
+    assert f"Would fail: {cause}" in " ".join((planned.stdout + planned.stderr).split())
+    assert refused.returncode == 1, _evidence(refused)
+    assert f"Error installing dependencies: {cause}" in " ".join(
+        (refused.stdout + refused.stderr).split()
+    ), _evidence(refused)
     for result in (planned, refused):
         said = result.stdout + result.stderr
-        assert result.returncode == 1, _evidence(result)
-        assert "no effective target can accept their configuration" in said, _evidence(result)
         assert _RESTORED not in said, _evidence(result)
         assert "Traceback" not in said, _evidence(result)
     assert world.state() == before, _evidence(refused)
@@ -434,3 +449,77 @@ def test_a_project_bundle_install_whose_mcp_stage_fails_leaves_the_project(
     assert _RESTORED in stopped.stdout + stopped.stderr, _evidence(stopped)
     assert world.state() == before, _evidence(stopped)
     assert _claimed_files(world.home) == [], _evidence(stopped)
+
+
+def _mcp_hook_targets() -> list[str]:
+    """MCP-capable targets that deploy hooks at user scope (they copy the hook script)."""
+    return [
+        name
+        for name in _mcp_targets()
+        if "hooks" in (KNOWN_TARGETS[name].primitives or {})
+        and "hooks" not in (KNOWN_TARGETS[name].unsupported_user_primitives or ())
+    ]
+
+
+@pytest.mark.parametrize("target", _mcp_hook_targets())
+def test_a_bundle_install_refused_after_its_hook_write_leaves_home(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """An org-policy refusal right after the hook script is written leaves HOME as it was."""
+    world = _World(tmp_path, apm_binary_path, target)
+    before = world.state()
+
+    stopped = world.faulted(APM_TEST_REFUSE_AFTER="start.sh")
+
+    assert stopped.returncode != 0, _evidence(stopped)
+    assert "injected org-policy refusal after start.sh" in stopped.stdout + stopped.stderr
+    assert world.state() == before, _evidence(stopped)
+    assert _claimed_files(world.home) == [], _evidence(stopped)
+
+
+def _plugin_root_world(tmp_path: Path, binary: Path, target: str) -> _World:
+    world = _World(tmp_path, binary, target)
+    src = world.isolated.work_root / "src"
+    manifest = (src / "apm.yml").read_text(encoding="ascii")
+    _write(src / "apm.yml", manifest.replace('["server.js"]', '["${CLAUDE_PLUGIN_ROOT}/s.js"]'))
+    shutil.rmtree(src / "dist")
+    world.bundle = world._pack()
+    world.args = (*world.args[:-1], str(world.bundle))
+    return world
+
+
+@pytest.mark.parametrize("target", ["codex", "pi"])
+def test_a_per_server_skip_never_reaches_the_pre_write_refusal(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """A server one target cannot write (a ${CLAUDE_PLUGIN_ROOT} launcher) is the MCP
+    stage's per-server decision: the pre-write admission never reports "no effective
+    target" for it, in the install or its dry run."""
+    if target not in _mcp_targets():
+        pytest.skip(f"{target} is not an MCP-capable user-scope target")
+    world = _plugin_root_world(tmp_path, apm_binary_path, target)
+
+    planned = world.run("--dry-run")
+    installed = world.run()
+
+    for result in (planned, installed):
+        said = " ".join((result.stdout + result.stderr).split())
+        assert "no effective target can accept" not in said, _evidence(result)
+        assert "Would fail:" not in said, _evidence(result)
+        assert "Traceback" not in said, _evidence(result)
+
+
+@pytest.mark.xfail(strict=True, reason="the per-server skip lands with #7186 (#7287 folds it)")
+@pytest.mark.parametrize("target", ["codex", "pi"])
+def test_a_per_server_skip_installs_the_rest(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """With #7186, the ${CLAUDE_PLUGIN_ROOT} server is skipped with one [!] and the
+    install exits 0."""
+    world = _plugin_root_world(tmp_path, apm_binary_path, target)
+
+    installed = world.run()
+
+    said = installed.stdout + installed.stderr
+    assert installed.returncode == 0, _evidence(installed)
+    assert said.count("[!] Skipped MCP server") == 1, _evidence(installed)

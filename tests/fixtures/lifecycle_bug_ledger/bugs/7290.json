@@ -17,6 +17,8 @@
     "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_an_mcp_config_that_is_a_fifo_is_refused_before_it_is_opened",
     "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_bundle_whose_servers_no_target_accepts_is_refused_before_any_write",
     "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_clean_bundle_install_and_its_dry_run_are_unchanged",
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_bundle_install_refused_after_its_hook_write_leaves_home",
+    "tests/integration/test_failed_bundle_install_residue_lifecycle.py::test_a_per_server_skip_never_reaches_the_pre_write_refusal",
     "tests/unit/integration/test_user_config_reader.py::test_every_adapter_refuses_a_config_path_that_is_not_a_regular_file",
     "tests/integration/test_install_local_bundle_e2e.py::TestBundleMcpWiringE2E::test_bundle_mcp_integrator_failure_fails_install"
   ],
