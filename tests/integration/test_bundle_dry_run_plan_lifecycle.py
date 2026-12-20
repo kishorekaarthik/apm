@@ -167,8 +167,12 @@ def _plan_and_write(world: MarketplacePackWorld, bundle: Path, *, scope: tuple =
     )
     root = world.isolated.root
     base = home if scope else world.isolated.work_root
+    # A file outside the scope root (a user-home config a project install edits) is
+    # listed by its absolute path.
     written = {
         (root / c).relative_to(base).as_posix()
+        if (root / c).is_relative_to(base)
+        else (root / c).as_posix()
         for c in _changed(before, _state(world))
         if not _under(c, keep) and (root / c).is_file()
     }
@@ -266,16 +270,9 @@ def _project_mcp_targets() -> list[str]:
     return sorted(names)
 
 
-@pytest.mark.parametrize("target", _project_mcp_targets())
-def test_a_project_bundle_dry_run_lists_what_the_install_writes(
-    tmp_path: Path, apm_binary_path: Path, target: str
-) -> None:
-    """At project scope too, the dry run lists the install's write set and changes nothing."""
+def _project_world(tmp_path: Path, apm_binary_path: Path, target: str):
+    """A project (the work root) selecting *target*, with the bundle's executables approved."""
     world, bundle = _world(tmp_path, apm_binary_path, target)
-    from apm_cli.integration.targets import KNOWN_TARGETS
-
-    project = world.isolated.work_root
-    (project / KNOWN_TARGETS[target].root_dir).mkdir(parents=True, exist_ok=True)
     user = load_yaml(world.isolated.home / ".apm" / "apm.yml")
     dump_yaml(
         {
@@ -284,8 +281,63 @@ def test_a_project_bundle_dry_run_lists_what_the_install_writes(
             "targets": [target],
             "executables": user["executables"],
         },
-        project / "apm.yml",
+        world.isolated.work_root / "apm.yml",
     )
+    return world, bundle
+
+
+def _project_config_folder(target: str, project: Path) -> tuple[Path, bool] | None:
+    """(the project MCP config's folder, whether its client declares it creates it)."""
+    from apm_cli.factory import ClientFactory
+
+    client = ClientFactory.create_client(target, project_root=project, user_scope=False)
+    folder = Path(client.peek_config_path()).parent
+    if folder == project or not folder.is_relative_to(project):
+        return None  # a file at the project root, or a user-home config
+    return folder, bool(getattr(client, "creates_config_dir", False))
+
+
+@pytest.mark.parametrize("target", _project_mcp_targets())
+def test_only_a_writer_that_declares_it_creates_its_missing_project_config_folder(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """Pins creates_config_dir (read by the dry-run planner) to the writer's behaviour."""
+    world, bundle = _project_world(tmp_path, apm_binary_path, target)
+    found = _project_config_folder(target, world.isolated.work_root)
+    if found is None:
+        pytest.skip(f"{target} keeps no project MCP config in a project folder")
+    folder, declared = found
+    assert not folder.exists()
+    planned = _apm(world, "install", str(bundle), "--dry-run", expect=0)
+    group = planned.stdout.split("Would deploy", 1)[1].splitlines()[1:]
+    deployed = [
+        line.strip()
+        for line in group[
+            : next((i for i, line in enumerate(group) if line.lstrip().startswith("[")), len(group))
+        ]
+    ]
+    rel = folder.relative_to(world.isolated.work_root).as_posix()
+    if any(path == rel or path.startswith(f"{rel}/") for path in deployed):
+        pytest.skip(f"the bundle's own files create {rel}/ for {target}")
+
+    installed = _apm(world, "install", str(bundle), expect=None)
+
+    assert folder.is_dir() is declared, evidence(installed)
+    if declared:
+        assert installed.returncode == 0, evidence(installed)
+
+
+@pytest.mark.parametrize(
+    "target",
+    # OpenCode's project writer refuses without .opencode/; predicting that refusal
+    # in the preview is out of #7272's scope (QL ruling, 2026-12-20).
+    [name for name in _project_mcp_targets() if name != "opencode"],
+)
+def test_a_project_bundle_dry_run_lists_what_the_install_writes(
+    tmp_path: Path, apm_binary_path: Path, target: str
+) -> None:
+    """At project scope too, the dry run lists the install's write set and changes nothing."""
+    world, bundle = _project_world(tmp_path, apm_binary_path, target)
 
     planned, count, listed, written, installed = _plan_and_write(world, bundle, scope=())
 

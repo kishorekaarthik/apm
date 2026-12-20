@@ -296,7 +296,7 @@ def service_config_files(
     roots = () if user_scope else created_roots(list(files))
     lockfile = _recorded_lockfile(_bundle_lock_root(user_scope)) or LockFile()
     return _server_config_files(
-        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp
+        service_writes, project_root, user_scope, roots, lockfile, wires_mcp=wires_mcp, listing=True
     )
 
 
@@ -308,6 +308,7 @@ def _server_config_files(
     lockfile: Any,
     *,
     wires_mcp: bool = True,
+    listing: bool = False,
 ) -> list[str]:
     from .config_writes import lsp_config_files, mcp_config_files, writing_runtimes
 
@@ -319,6 +320,7 @@ def _server_config_files(
             project_root=root,
             user_scope=user_scope,
             materialized_roots=roots,
+            outside_project=listing,  # a dry run names every file it would write
         ),
         *lsp_config_files(runtimes, list(lsp_deps), project_root=root, user_scope=user_scope),
     ]
